@@ -62,8 +62,8 @@
   "dependencies": {
     "@sanity/client": "^8.6.2",
     "@sanity/mutate": "^0.18.2",
-    "@sanity/types": "^6.15.0",
-    "@sanity/util": "^6.15.0",
+    "@sanity/types": "^6.15.0 || ^7.0.0",
+    "@sanity/util": "^6.15.0 || ^7.0.0",
     "arrify": "^3.0.0",
     "get-it": "^9.5.4",
     "groq-js": "^2.0.0",
