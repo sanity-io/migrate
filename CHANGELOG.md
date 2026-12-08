@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [8.0.6](https://github.com/sanity-io/migrate/compare/migrate-v8.0.5...migrate-v8.0.6) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** allow @sanity/types and @sanity/util v7 ([#120](https://github.com/sanity-io/migrate/issues/120)) ([a6143de](https://github.com/sanity-io/migrate/commit/a6143defd62773ee902ed8e634f47ee2c6ee723b))
+
 ## [8.0.5](https://github.com/sanity-io/migrate/compare/migrate-v8.0.4...migrate-v8.0.5) (2026-09-21)
 
 
