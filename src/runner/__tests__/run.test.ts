@@ -1,5 +1,5 @@
 import {type SanityDocument} from '@sanity/types'
-import {type MockResponseDef, streamBody} from 'get-it/mock'
+import {type MockResponseDef, streamBody, streamStall} from 'get-it/mock'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 
 import {at, patch, set} from '../../mutations/index.js'
@@ -189,19 +189,82 @@ describe('run', () => {
     expect(error.message).not.toMatch(/unknown/i)
   })
 
-  it('reports server failures as unknown without retrying the mutation', async () => {
-    stubRequests(createDocuments(1)).respond({
-      body: {error: 'Service unavailable'},
-      status: 503,
+  it('retries a rate-limited mutation with the same transaction ID and payload', async () => {
+    stubRequests(createDocuments(1))
+      .respond({headers: {'Retry-After': '0'}, status: 429})
+      .respond(okResponse())
+
+    const progress: MigrationProgress[] = []
+    await run({api, onProgress: (event) => progress.push(event)}, migration)
+
+    const calls = mutateCalls()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(progress.at(-1)?.completedTransactions).toHaveLength(1)
+    expect(progress.at(-1)?.pending).toBe(0)
+  })
+
+  it('reports a persistent 429 as a rejected transaction after 5 attempts', async () => {
+    stubRequests(createDocuments(1)).respondPersist({
+      body: {message: 'API rate limit exceeded'},
+      headers: {'Retry-After': '0'},
+      status: 429,
     })
 
-    const error: unknown = await run({api}, migration).catch((cause: unknown) => cause)
-    expect(error).toBeInstanceOf(Error)
-    if (!(error instanceof Error)) throw new Error('expected an Error')
-    expect(error.name).toBe('UnknownTransactionOutcomeError')
-    expect(error.cause).toMatchObject({name: 'HttpError', status: 503})
-    expect(mutateCalls()).toHaveLength(1)
+    await expect(run({api}, migration)).rejects.toMatchObject({
+      message: 'HTTP Error 429: API rate limit exceeded',
+      name: 'HttpError',
+      status: 429,
+    })
+    expect(mutateCalls()).toHaveLength(5)
   })
+
+  it.each([true, false])(
+    'cancels pending retries on a concurrent rejection (429 first: %s)',
+    async (limitedFirst) => {
+      const limited = streamBody(streamStall())
+      const rateLimit = {body: limited, headers: {'Retry-After': '60'}, status: 429}
+      const badRequest = {body: {error: 'Bad request'}, status: 400}
+      stubRequests(createDocuments(8))
+        .respond(limitedFirst ? rateLimit : badRequest)
+        .respond(limitedFirst ? badRequest : rateLimit)
+      fetchMock.mockImplementation(async (...args) => {
+        const response = await mock.fetch(...args)
+        // Let the other batch start waiting before the 400 reaches the runner.
+        if (response.status === 400) await vi.waitFor(() => expect(limited.cancelCount).toBe(1))
+        return response
+      })
+
+      await expect(run({api, concurrency: 2}, migration)).rejects.toMatchObject({
+        name: 'HttpError',
+        status: 400,
+      })
+      expect(mutateCalls()).toHaveLength(2)
+      expect(mock.getRequests().at(-1)?.init?.signal?.aborted).toBe(true)
+    },
+  )
+
+  it.each([false, true])(
+    'reports a mutation 503 as unknown without replaying it (prior 429: %s)',
+    async (rateLimited) => {
+      const mutations = stubRequests(createDocuments(1))
+      if (rateLimited) mutations.respond({headers: {'Retry-After': '0'}, status: 429})
+      mutations.respond({
+        body: {error: 'Service unavailable'},
+        headers: {'Retry-After': '0'},
+        status: 503,
+      })
+
+      const error: unknown = await run({api}, migration).catch((cause: unknown) => cause)
+      const calls = mutateCalls()
+      expect(calls).toHaveLength(rateLimited ? 2 : 1)
+      expect(error).toMatchObject({
+        cause: {name: 'HttpError', status: 503},
+        name: 'UnknownTransactionOutcomeError',
+        transactionIds: [calls[0]?.transactionId],
+      })
+    },
+  )
 
   it('decrements pending as requests settle', async () => {
     const documents = createDocuments(8)

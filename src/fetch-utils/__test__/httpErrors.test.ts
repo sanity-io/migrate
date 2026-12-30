@@ -32,8 +32,9 @@ test.each([
     status: 500,
   },
 ])('server responds with $status: $message', async ({body, message, status}) => {
-  mock.on('GET', '/test').respond({body, status})
+  mock.on('GET', '/test').respondPersist({body, headers: {'Retry-After': '0'}, status})
   const result = fetchStream({init: {}, url: 'https://example.com/test'})
   await expect(result).rejects.toBeInstanceOf(HttpError)
   await expect(result).rejects.toMatchObject({message, status})
+  expect(mock.getRequests()).toHaveLength(status === 500 ? 5 : 1)
 })

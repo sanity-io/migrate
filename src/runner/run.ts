@@ -3,7 +3,6 @@ import {randomUUID} from 'node:crypto'
 import {type MultipleMutationResult} from '@sanity/client'
 import {type SanityDocument} from '@sanity/types'
 import arrify from 'arrify'
-import {isHttpError} from 'get-it'
 
 import baseDebug from '../debug.js'
 import {endpoints} from '../fetch-utils/endpoints.js'
@@ -104,15 +103,6 @@ async function* withTransactionIds(
 }
 
 /**
- * Whether the error tells us the API rejected the transaction, in which case we know nothing was
- * written. Client-side timeouts, dropped connections and server errors all leave the outcome
- * undetermined: the transaction may well have committed before we gave up on the response.
- */
-function isRejectedByApi(error: unknown): boolean {
-  return isHttpError(error) && error.status >= 400 && error.status < 500
-}
-
-/**
  * @public
  */
 export async function run(config: MigrationRunnerConfig, migration: Migration) {
@@ -191,36 +181,47 @@ export async function run(config: MigrationRunnerConfig, migration: Migration) {
     },
   )
 
-  const submit = async (opts: FetchOptions): Promise<MultipleMutationResult> =>
-    lastValueFrom(parseJSON(concatStr(decodeText(await fetchAsyncIterator(opts)))))
-
   // Transactions we have submitted but not heard back about. An entry is removed once the API has
   // either confirmed the commit or rejected it. Whatever is left when the run fails is, by
   // definition, in an unknown state.
   const unresolvedTransactions = new Set<string>()
 
+  const submit = async (
+    transaction: IdentifiedTransactionPayload,
+  ): Promise<MultipleMutationResult> => {
+    const {init, url} = toTransactionFetchOptions(config.api, transaction)
+    const response = await fetchAsyncIterator({
+      init: {...init, signal: abortController.signal},
+      onRequest: () => unresolvedTransactions.add(transaction.transactionId),
+      onResponse: (status) => {
+        // A rejected transaction has no outstanding write while it waits for Retry-After.
+        if (status >= 400 && status < 500) unresolvedTransactions.delete(transaction.transactionId)
+      },
+      url,
+    })
+    return lastValueFrom(parseJSON(concatStr(decodeText(response))))
+  }
+
   const commits = await mapAsync(
     withTransactionIds(batches),
     async (transaction) => {
-      unresolvedTransactions.add(transaction.transactionId)
       config.onProgress?.({...stats, pending: ++stats.pending})
+      let result: MultipleMutationResult
       try {
-        const result = await submit(toTransactionFetchOptions(config.api, transaction))
-        unresolvedTransactions.delete(transaction.transactionId)
-        stats.pending--
-        // Record the commit here rather than where results are consumed: results are delivered in
-        // submission order, so a transaction that commits behind a slower request that later fails
-        // would otherwise never be reported, making committed work look uncommitted.
-        stats.completedTransactions.push(result)
-        config.onProgress?.({...stats})
-        return result
+        result = await submit(transaction)
       } catch (error) {
-        stats.pending--
-        if (isRejectedByApi(error)) {
-          unresolvedTransactions.delete(transaction.transactionId)
-        }
+        // Results arrive in submission order. Stop earlier retries as soon as any batch fails.
+        abortController.signal.throwIfAborted()
+        abortController.abort(error)
         throw error
+      } finally {
+        stats.pending--
       }
+      unresolvedTransactions.delete(transaction.transactionId)
+      // Record the commit now in case an earlier request fails.
+      stats.completedTransactions.push(result)
+      config.onProgress?.({...stats})
+      return result
     },
     concurrency,
   )
@@ -243,7 +244,7 @@ export async function run(config: MigrationRunnerConfig, migration: Migration) {
         })
       : error
   } finally {
-    // Cancel export/buffer stream, it's not needed anymore
+    // Stop buffering and cancel any pending retries before leaving the migration.
     abortController.abort()
   }
 }
