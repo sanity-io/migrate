@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [8.1.0](https://github.com/sanity-io/migrate/compare/migrate-v8.0.6...migrate-v8.1.0) (2026-12-30)
+
+
+### Features
+
+* **migration:** retry rate-limited requests while avoiding uncertain mutation replays ([1704a2f](https://github.com/sanity-io/migrate/commit/1704a2feab81235ef24abc26f69d1ddd7dbebf63))
+
 ## [8.0.6](https://github.com/sanity-io/migrate/compare/migrate-v8.0.5...migrate-v8.0.6) (2026-12-08)
 
 
